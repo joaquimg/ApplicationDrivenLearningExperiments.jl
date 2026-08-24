@@ -30,3 +30,4 @@ experiments/hybrid_storage/results/size_2/eda_*
 # Local smoke-run outputs (see README: Local smoke runs)
 experiments/hybrid_storage/results/smoke_size_*/
 experiments/**/_smoke_tmp.jl
+experiments/matpower/data/results/*/smoke_size_*/

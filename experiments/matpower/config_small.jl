@@ -47,11 +47,11 @@ PRETRAIN_LEARNING_RATE = 1e-3
 PRETRAIN_BATCH_SIZE = -1
 
 # opt train parameters
-N_EPOCHS = 20
+N_EPOCHS = 6
 BATCH_SIZE = 32
 LEARNING_RATE = 1e-3
-COMPUTE_EVERY = 10
-TIME_LIMIT = 90
+COMPUTE_EVERY = 2
+TIME_LIMIT = 600
 
 # .m file path
 case_path = joinpath(@__DIR__, "data", "cases", CASE_NAME * ".m")
@@ -60,7 +60,7 @@ case_path = joinpath(@__DIR__, "data", "cases", CASE_NAME * ".m")
 demand_path = N_LAGS == 1 ? "" : joinpath(@__DIR__, "data", "demand.csv")
 
 # results path
-result_path = joinpath(@__DIR__, "data", "results", CASE_NAME, "size_$N_HIDDEN_LAYERS")
+result_path = joinpath(@__DIR__, "data", "results", CASE_NAME, "smoke_size_$N_HIDDEN_LAYERS")
 imgs_path = joinpath(result_path, "imgs")
 pretrained_model_state = joinpath(result_path, "pretrain_state.jld2")
 if gradient_mode
