@@ -7,29 +7,25 @@ Pkg.activate(dirname(dirname(cur_dir)))
 using JuMP
 using Statistics
 using Random
-import Gurobi
 using Flux
 import NNlib
 import JLD2
 
 import ApplicationDrivenLearning
 
+include(joinpath(@__DIR__, "..", "common", "solver.jl"))
 include("config.jl")
 include("utils/constants.jl")
 include("utils/data.jl")
 pretrain = true
 include("utils/pretrain.jl")
 include("utils/model.jl")
+include("utils/forecast_units.jl")
 
-if model_type == :uni
-    pred_model = ApplicationDrivenLearning.PredictiveModel(nn)
-elseif model_type in (:type, :many)
-    pred_model =
-        ApplicationDrivenLearning.PredictiveModel(nns, input_output_map)
-else
-    error("model_type $model_type not implemented")
-end
-ApplicationDrivenLearning.set_forecast_model(model, pred_model)
+ApplicationDrivenLearning.set_forecast_model(
+    model,
+    build_forecast_units(model_type == :uni ? nn : nns),
+)
 
 # Baseline metrics from the pretrained predictor.
 ls_pred_train = deflatten_model_forecast(model.forecast(X_train')', model.forecast_vars)

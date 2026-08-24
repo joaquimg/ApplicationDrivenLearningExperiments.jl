@@ -6,7 +6,6 @@ import DelimitedFiles
 import Random
 using Statistics
 import OffsetArrays: OffsetArray
-import Gurobi
 using Flux
 import NNlib
 using Plots
@@ -16,7 +15,7 @@ using DataFrames
 import CSV
 using ApplicationDrivenLearning
 
-
+include(joinpath(@__DIR__, "..", "common", "solver.jl"))
 include("config.jl")
 pretrain = false
 gradient_mode = false
@@ -26,6 +25,7 @@ include("utils/struct.jl")
 include("utils/data.jl")
 include("utils/model.jl")
 include("utils/pretrain.jl")
+include("utils/forecast_units.jl")
 
 gradient_model_state = joinpath(result_path, "model_state_gd.jld2")
 neldermead_model_state = joinpath(result_path, "model_state_nm.jld2")
@@ -35,30 +35,17 @@ neldermead_model_state = joinpath(result_path, "model_state_nm.jld2")
 # get LS model
 models_state = JLD2.load(pretrained_model_state, "state")
 Flux.loadmodel!(nns, models_state);
-pred_model = ADL.PredictiveModel(
-    nns, 
-    input_output_map
-)
-ADL.set_forecast_model(
-    model,
-    pred_model
-)
+ADL.set_forecast_model(model, build_forecast_units(nns))
 ls_pred_train = model.forecast(X_train')'
 ls_cost_train = ADL.compute_cost(model, X_train, Y_dict_train, false, false)
 ls_pred_test = model.forecast(X_test')'
 ls_cost_test = ADL.compute_cost(model, X_test, Y_dict_test, false, false)
 
 # get GD model
-models_state = JLD2.load(gradient_model_state, "state")
-Flux.loadmodel!(nns, models_state);
-pred_model = ADL.PredictiveModel(
-    nns, 
-    input_output_map
-)
-ADL.set_forecast_model(
-    model,
-    pred_model
-)
+# The trained states are saved from `Flux.state(model.forecast)`, so the units
+# have to exist before the state can be loaded back into them.
+ADL.set_forecast_model(model, build_forecast_units(nns))
+Flux.loadmodel!(model.forecast, JLD2.load(gradient_model_state, "state"));
 gd_pred_train = model.forecast(X_train')'
 gd_cost_train = ADL.compute_cost(model, X_train, Y_dict_train, false, false)
 gd_pred_test = model.forecast(X_test')'
@@ -67,16 +54,8 @@ gd_cost_test = ADL.compute_cost(model, X_test, Y_dict_test, false, false)
 # get NM model
 nm_condition = (N_HIDDEN_LAYERS == 0) && (N_DEMANDS <= 100)
 if nm_condition
-    models_state = JLD2.load(neldermead_model_state, "state")
-    Flux.loadmodel!(nns, models_state);
-    pred_model = ADL.PredictiveModel(
-        nns, 
-        input_output_map
-    )
-    ADL.set_forecast_model(
-        model,
-        pred_model
-    )
+    ADL.set_forecast_model(model, build_forecast_units(nns))
+    Flux.loadmodel!(model.forecast, JLD2.load(neldermead_model_state, "state"));
     nm_pred_train = model.forecast(X_train')'
     nm_cost_train = ADL.compute_cost(model, X_train, Y_dict_train, false, false)
     nm_pred_test = model.forecast(X_test')'
@@ -94,7 +73,7 @@ for t=1:TRAIN_SIZE
     t_y = Y_train[t, :]
     push!(
         opt_cost_train,
-        ADL.compute_single_step_cost(model, t_y, t_y)
+        ADL._compute_single_step_cost(model, t_y, t_y)
     )
 end
 opt_cost_test = []
@@ -102,7 +81,7 @@ for t=1:TEST_SIZE
     t_y = Y_test[t, :]
     push!(
         opt_cost_test,
-        ADL.compute_single_step_cost(model, t_y, t_y)
+        ADL._compute_single_step_cost(model, t_y, t_y)
     )
 end
 
@@ -203,14 +182,9 @@ savefig(fig2, joinpath(imgs_path, "costs.png"))
 # detail ls costs
 models_state = JLD2.load(pretrained_model_state, "state")
 Flux.loadmodel!(nns, models_state);
-pred_model = ADL.PredictiveModel(
-    nns, 
-    input_output_map
-)
-ADL.set_forecast_model(
-    model,
-    pred_model
-)
+ADL.set_forecast_model(model, build_forecast_units(nns))
+# `_compute_single_step_cost` is low-level and does not build the model itself.
+ADL._build(model)
 dataframe = DataFrame(
     data=String[],
     t=Int64[],

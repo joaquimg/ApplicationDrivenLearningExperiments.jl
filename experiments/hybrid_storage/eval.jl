@@ -7,7 +7,6 @@ Pkg.activate(dirname(dirname(cur_dir)))
 using JuMP
 using Statistics
 using Random
-import Gurobi
 using Flux
 import NNlib
 import JLD2
@@ -15,29 +14,39 @@ import JobQueueMPI
 
 using ApplicationDrivenLearning
 
+include(joinpath(@__DIR__, "..", "common", "solver.jl"))
 include("config.jl")
 include("utils/constants.jl")
 include("utils/data.jl")
 include("utils/model.jl")
+include("utils/forecast_units.jl")
 
 pretrain = false
 include("utils/pretrain.jl")
 
-function build_pred_model_from(path)
+function set_forecast_from(model, path)
+    # Pretrain states are saved from `nn`/`nns`; the trained states (`gradient_*`)
+    # are saved from `Flux.state(model.forecast)`. Set the units first, then load
+    # whichever shape the file carries into the matching target.
     state = JLD2.load(path, "state")
-    if model_type == :uni
+    ApplicationDrivenLearning.set_forecast_model(
+        model,
+        build_forecast_units(model_type == :uni ? nn : nns),
+    )
+    if haskey(state, :units)
+        Flux.loadmodel!(model.forecast, state)
+    elseif model_type == :uni
         Flux.loadmodel!(nn, state isa AbstractVector ? state[1] : state)
-        return ApplicationDrivenLearning.PredictiveModel(nn)
-    elseif model_type in (:type, :many)
-        Flux.loadmodel!(nns, state)
-        return ApplicationDrivenLearning.PredictiveModel(nns, input_output_map)
+        ApplicationDrivenLearning.set_forecast_model(model, build_forecast_units(nn))
     else
-        error("model_type $model_type not implemented")
+        Flux.loadmodel!(nns, state)
+        ApplicationDrivenLearning.set_forecast_model(model, build_forecast_units(nns))
     end
+    return model.forecast
 end
 
 function compute_assess_metrics(model, X, Y_dict)
-    Y_matrix = ADL.dict_to_var_indexed_matrix(Y_dict, model.forecast_vars)
+    Y_matrix = ADL._dict_to_var_indexed_matrix(Y_dict, model.forecast_vars)
     # Profit: π_actual · assess_sale (signed; combines sale revenue when assess_sale > 0
     # with forced-buy cost when assess_sale < 0 due to locked charge exceeding G_actual).
     # Equivalent to −Cost / N_PROJ for the per-(t, p) breakdown.
@@ -51,7 +60,7 @@ function compute_assess_metrics(model, X, Y_dict)
             println("Computing assess metrics for sample $t / $(size(X, 1))")
         end
         y = Y_matrix[t, :]
-        ADL.compute_single_step_cost(
+        ADL._compute_single_step_cost(
             model,
             y,
             model.forecast(X[t, :])
@@ -75,7 +84,7 @@ end
 #   - Oracle vs LS: maximum forecast-quality improvement available.
 #   - Oracle vs ADL: how much ADL is leaving on the table.
 function compute_oracle_metrics(model, X, Y_dict)
-    Y_matrix = ADL.dict_to_var_indexed_matrix(Y_dict, model.forecast_vars)
+    Y_matrix = ADL._dict_to_var_indexed_matrix(Y_dict, model.forecast_vars)
     profit = Matrix{Float64}(undef, size(X, 1), N_PROJ)
     arbitrage = Matrix{Float64}(undef, size(X, 1), N_PROJ)
     for t in 1:size(X, 1)
@@ -84,7 +93,7 @@ function compute_oracle_metrics(model, X, Y_dict)
         end
         y = Y_matrix[t, :]
         # Pass actuals as both true Y and forecast yhat → planner has perfect info.
-        ADL.compute_single_step_cost(model, y, y)
+        ADL._compute_single_step_cost(model, y, y)
         pi_actual = deflatten(y)[:, 2, :]
         sale_vals = JuMP.value.(ADL.Assess(model)[:assess_sale])
         discharge_vals = JuMP.value.([discharge[h, p].assess for h in 1:H, p in 1:N_PROJ])
@@ -99,8 +108,9 @@ function compute_oracle_metrics(model, X, Y_dict)
 end
 
 # LS
-pred_model = build_pred_model_from(pretrained_model_state)
-ApplicationDrivenLearning.set_forecast_model(model, pred_model)
+set_forecast_from(model, pretrained_model_state)
+# `_compute_single_step_cost` is low-level and does not build the model itself.
+ApplicationDrivenLearning._build(model)
 
 ls_pred_train = deflatten_model_forecast(model.forecast(X_train')', model.forecast_vars)
 ls_G_err_train = ls_pred_train[:, :, 1, :] - deflatten(Y_train_clean)[:, :, 1, :]
@@ -128,8 +138,8 @@ println("Pretrained predictor test Profit: $(mean(ls_profit_test))")
 println("Pretrained predictor test Arbitrage: $(mean(ls_arb_test))")
 
 # ADL
-pred_model = build_pred_model_from(final_model_state)
-ApplicationDrivenLearning.set_forecast_model(model, pred_model)
+set_forecast_from(model, final_model_state)
+ApplicationDrivenLearning._build(model)
 
 gd_pred_train = deflatten_model_forecast(model.forecast(X_train')', model.forecast_vars)
 gd_G_err_train = gd_pred_train[:, :, 1, :] - deflatten(Y_train_clean)[:, :, 1, :]

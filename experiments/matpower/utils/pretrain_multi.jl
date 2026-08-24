@@ -15,10 +15,7 @@ else
         Flux.Chain(Flux.Dense(1 => 2*pd.n_zones; bias=false))
     ]
 end
-input_output_map = [
-    Dict(collect(1:lags*pd.n_demand) => collect(1:pd.n_demand)),
-    Dict([lags*pd.n_demand+1] => collect(pd.n_demand+1:pd.n_demand+2*pd.n_zones))
-]
+# (input_output_map removed: units are built by utils/forecast_units.jl)
 
 # fix nns[2] params
 Flux.params(nns[2][1])[1] .= Y_train[1,pd.n_demand+1:end]

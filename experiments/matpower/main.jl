@@ -6,7 +6,6 @@ import DelimitedFiles
 import Random
 using Statistics
 import OffsetArrays: OffsetArray
-import Gurobi
 using Flux
 import NNlib
 import Distributions
@@ -17,21 +16,16 @@ using ApplicationDrivenLearning
 
 JQM = JobQueueMPI
 
+include(joinpath(@__DIR__, "..", "common", "solver.jl"))
 include("config.jl")
 include("utils/struct.jl")
 include("utils/data.jl")
 include("utils/model.jl")
 include("utils/pretrain.jl")
+include("utils/forecast_units.jl")
 
 # least-squares model
-pred_model = ADL.PredictiveModel(
-    nns, 
-    input_output_map 
-)
-ADL.set_forecast_model(
-    model,
-    pred_model
-)
+ADL.set_forecast_model(model, build_forecast_units(nns))
 
 ls_pred = model.forecast(X_train')'
 ls_mse = sum((ls_pred' .- Y_train') .^2, dims=1) |> mean
@@ -101,7 +95,7 @@ if (gradient_mode | neldermead_mode)
         # store models states
         JLD2.jldsave(
             final_model_state; 
-            state=Flux.state(model.forecast.networks)
+            state=Flux.state(model.forecast)
         )
     end
     

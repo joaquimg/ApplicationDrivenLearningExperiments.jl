@@ -1,12 +1,12 @@
 import CSV
 import Flux
 import Optim
-import Gurobi
 import Random
 using JuMP
 using DataFrames
 using ApplicationDrivenLearning
 
+include(joinpath(@__DIR__, "..", "..", "common", "solver.jl"))
 
 Random.seed!(0)
 
@@ -137,7 +137,7 @@ function get_optmodel(c_train)
     end
     @objective(ApplicationDrivenLearning.Plan(optmodel), Min, c_plan_set'x_plan_set)
     @objective(ApplicationDrivenLearning.Assess(optmodel), Min, c_assess_set'x_assess_set)
-    set_optimizer(optmodel, Gurobi.Optimizer)
+    set_optimizer(optmodel, adl_optimizer())
     set_silent(optmodel)
 
     return optmodel
@@ -151,7 +151,14 @@ reg = pretrain_model(x_train, c_train)
 
 # set forecast model
 optmodel = get_optmodel(c_train);
-ApplicationDrivenLearning.set_forecast_model(optmodel, reg);
+# The single network predicts every Forecast variable, in `forecast_vars` order.
+ApplicationDrivenLearning.set_forecast_model(
+    optmodel,
+    ApplicationDrivenLearning.ForecastModel(
+        architecture = reg,
+        outputs = collect(optmodel.forecast_vars),
+    ),
+);
 
 # y dicts
 y_train = Dict(f => c_train[:, i] for (i, f) in enumerate(optmodel.forecast_vars))
@@ -177,10 +184,13 @@ nm_sol = ApplicationDrivenLearning.train!(
 costs, preds, solutions = get_solution(optmodel, x_test, y_test)
 
 # get optimal costs
+# `_compute_single_step_cost` is a low-level entry point and does not build the
+# model itself, unlike `compute_cost`.
+ApplicationDrivenLearning._build(optmodel)
 opt_costs = zeros(size(c_test, 1))
 for i=1:size(x_test, 1)
     y = c_test[i, :]
-    opt_costs[i] = ApplicationDrivenLearning.compute_single_step_cost(optmodel, y, y)
+    opt_costs[i] = ApplicationDrivenLearning._compute_single_step_cost(optmodel, y, y)
 end
 test_cost_df = DataFrame(
     :test_cost => costs, 

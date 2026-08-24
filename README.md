@@ -2,6 +2,13 @@
 
 This repository contains experiments using ApplicationDrivenLearning.jl.
 
+> **Fork note — migrated to the reworked ApplicationDrivenLearning.jl API.**
+> This fork tracks the `jg/forecast-api` branch of the package, which replaces
+> `PredictiveModel` + `input_output_map` with `ForecastModel` units. See
+> [Migration to the ForecastModel API](#migration-to-the-forecastmodel-api) for
+> what changed and, importantly, for the one place where the *model itself*
+> changed meaning (`:many` / `model_type = 3` no longer share weights).
+
 ## How to Run Experiments
 
 This section provides step-by-step instructions for running the experiments on Linux systems.
@@ -12,7 +19,7 @@ This section provides step-by-step instructions for running the experiments on L
 - **Internet connection** (required for downloading Julia, Python packages, and dependencies)
 - **Sudo access** (required for installing Python3 and OpenMPI if not already installed)
 - **Sufficient disk space** (recommended: at least 10GB free space)
-- **Gurobi license** (required — see [Gurobi License Setup](#gurobi-license-setup) below)
+- **Gurobi license** (required to reproduce published results, and for the knapsack and hybrid_storage `:uni` cases — see [Gurobi License Setup](#gurobi-license-setup); other experiments run on HiGHS without a license, see [Choosing a solver](#choosing-a-solver-adl_solver))
 
 ### Quick Start
 
@@ -130,7 +137,30 @@ You can obtain these credentials from the [Gurobi User Portal](https://portal.gu
 
 #### Running without Gurobi
 
-If you do not have a Gurobi license, you can substitute a different solver (e.g., HiGHS, GLPK) by manually changing `Gurobi.Optimizer` to your solver of choice in the experiment scripts. This requires code changes and is not officially supported.
+#### Choosing a solver (`ADL_SOLVER`)
+
+The solver is selected by the `ADL_SOLVER` environment variable, read by
+`experiments/common/solver.jl`. No code changes are needed:
+
+```bash
+ADL_SOLVER=HiGHS  julia --project experiments/newsvendor_1/newsvendor_1.jl  # default
+ADL_SOLVER=Gurobi julia --project experiments/newsvendor_1/newsvendor_1.jl  # published results
+```
+
+`HiGHS` is the default so the experiments run without a license. **Results are not
+comparable across solvers**, and two experiments need Gurobi:
+
+| Experiment | HiGHS | Why |
+| --- | --- | --- |
+| newsvendor 1 / 2 / 3 | works | LP + MILP only |
+| shortest_path | works | continuous policy, QP assess |
+| knapsack | **needs Gurobi** | binary policy + bilinear objective = MIQP, which HiGHS cannot solve |
+| matpower | works | LP |
+| hybrid_storage `:type`, `:many` | works | QP assess |
+| hybrid_storage `:uni` | **needs Gurobi** | `concat_z_activation` can emit near-zero generation (~7e-5); HiGHS's QP solver then reports `Solve error` on ~4% of samples from its own feasibility residual |
+
+Both limitations are solver conditioning/capability issues, not problems with the
+experiments or the package.
 
 ### What the Scripts Do
 
@@ -284,14 +314,16 @@ root/
 │   │   ├─ utils/
 │   │   │   ├─ constants.jl # project portfolio, BESS sizing, problem dimensions
 │   │   │   ├─ data.jl # CSV → standardized X/Y matrices and feature partitions
-│   │   │   ├─ model.jl # ADL Plan/Assess LP and input_output_map per archetype
+│   │   │   ├─ model.jl # ADL Plan/Assess LP
+│   │   │   ├─ forecast_units.jl # ForecastModel units per archetype
 │   │   │   ├─ pretrain.jl # dispatches to the archetype-specific pretrain script
 │   │   │   └─ pretrain_{uni,type,many}.jl # network construction + MSE pretraining
 │   │   ├─ results/ # results summaries, forecasts and saved model states per size
 │   │   ├─ presentation/ # JuMP-Dev slide deck (Marp)
 │   │   ├─ config.jl # experiment parameters (archetype, network, hyperparameters)
 │   │   ├─ ls.jl # least-squares (pretrained predictor) baseline run
-│   │   ├─ opt.jl # decision-focused (GradientMPIMode) training run
+│   │   ├─ opt.jl # decision-focused (GradientMode + MPIBackend) training run
+│   │   ├─ main_smoke.jl # short serial run, no MPI (local check)
 │   │   ├─ eval.jl # LS vs ADL vs Oracle metrics → results CSVs
 │   │   ├─ eda.jl # post-analysis plots and tables from results
 │   │   └─ main.jl # runs ls + opt + eval for all three archetypes
@@ -305,11 +337,11 @@ Simple multistep newsvendor problem with AR-1 process timeseries. Applies least-
 
 ### Newsvendor 2
 
-Uses same basic nesvendor problem, but with 2 timeseries representing 2 different newsvendor instances, with different cost parameters and AR-3 processes for timeseries generation. This shows how to use `input_output_map` to apply the same predictive model for multiple prediction decision variables.
+Uses same basic nesvendor problem, but with 2 timeseries representing 2 different newsvendor instances, with different cost parameters and AR-3 processes for timeseries generation. This shows how to use one `ForecastModel` unit per newsvendor, each reading its own lags and predicting its own demand.
 
 ### Newsvendor 3
 
-Applies multistep newsvendor on multiple problem scales. In this experiment, we compare performance for increasing number of predictive model parameters, with results indicating that GradientMode eventually becomes a better alternative than NelderMeadMode and BilevelMode for big problems.
+Applies multistep newsvendor on multiple problem scales. In this experiment, we compare performance for increasing number of predictive model parameters, with results indicating that GradientMode eventually becomes a better alternative than OptimMode (Nelder-Mead) and BilevelMode for big problems.
 
 ### Shortest path
 
@@ -325,13 +357,91 @@ Loads system files from PGLib-OPF and train a load forecasting and reserve sizin
 
 ### Hybrid storage
 
-Decision-focused dispatch for a portfolio of three co-managed hybrid renewable + battery projects (two wind, one solar) on ERCOT hourly data. For each project and each hour of a 24-hour horizon, a predictive model forecasts generation `G` and price `π`; a two-stage LP (Plan/Assess) then chooses the per-hour charge/discharge schedule subject to cyclic state-of-charge, power, and cycle limits. The experiment compares a least-squares (MSE-pretrained) predictor against an ADL predictor trained with `GradientMPIMode`, with a perfect-foresight Oracle as the upper bound, and demonstrates how a single `input_output_map` mechanism supports three predictive-model archetypes selected via `model_type` in `config.jl`:
+Decision-focused dispatch for a portfolio of three co-managed hybrid renewable + battery projects (two wind, one solar) on ERCOT hourly data. For each project and each hour of a 24-hour horizon, a predictive model forecasts generation `G` and price `π`; a two-stage LP (Plan/Assess) then chooses the per-hour charge/discharge schedule subject to cyclic state-of-charge, power, and cycle limits. The experiment compares a least-squares (MSE-pretrained) predictor against an ADL predictor trained with `GradientMode` under an `MPIBackend`, with a perfect-foresight Oracle as the upper bound, and demonstrates how the `ForecastModel` unit mechanism supports three predictive-model archetypes selected via `model_type` in `config.jl`:
 
 - `:uni` — one network mapping all features to all targets (presented as **single** in the slide deck).
 - `:type` — separate networks for generation and price, each seeing only its relevant features (**split**).
 - `:many` — one generation network and one price network, reused per project (**shared**).
 
 `main.jl` runs the LS baseline, the ADL training, and evaluation for all three archetypes; `eda.jl` produces the post-analysis plots and tables. The `presentation/` folder contains the slide deck for this case study.
+
+## Migration to the ForecastModel API
+
+This fork was updated for the reworked ApplicationDrivenLearning.jl API
+(`jg/forecast-api`). The package is consumed via `Pkg.develop`, so clone it next
+to this repo:
+
+```
+parent/
+├─ ApplicationDrivenLearning.jl        # on branch jg/forecast-api
+└─ ApplicationDrivenLearningExperiments.jl
+```
+
+### ⚠️ `:many` / `model_type = 3` no longer shares weights
+
+The one change that alters the *experiments themselves* rather than just their
+spelling.
+
+Previously, a single network could be applied to several input slices by giving
+one Dict several keys — matpower's `model_type = 1` and hybrid_storage's `:many`
+did this, so one subnet's weights were **tied** across demands/projects. The new
+API requires every unit to own its architecture (`_assert_distinct_architectures`),
+because `extract_params` counts a shared array once per unit while
+`Optimisers.destructure` counts it once overall, and the two lengths would
+disagree.
+
+These archetypes are therefore ported with `deepcopy` per slice: all copies start
+from the same pretrained weights (pretraining still fits one shared net, which is
+a legitimate warm start) and then **diverge independently** during ADL training.
+
+Consequences:
+
+- The predictor has `N_PROJ`× (or `n_demand`×) the parameters it used to have.
+- `:many` vs `:type` in the JuMP-Dev deck no longer contrasts "shared subnet"
+  against "split subnet" — both are unshared now, differing only in feature scope
+  and output granularity.
+- Committed `.jld2` states predate the change and will not load into `:many`.
+  Re-pretrain (`pretrain = true`) rather than loading.
+
+If tied weights are wanted back, they must be expressed as a *single* unit whose
+architecture internally slices its input and applies one inner network per slice.
+
+### API mapping
+
+| Old | New |
+| --- | --- |
+| `PredictiveModel(nn)` | `ForecastModel(architecture = nn, outputs = [vars...])` |
+| `PredictiveModel(nns, input_output_map)` | `Vector{ForecastModel}`, one unit per (input slice → outputs) |
+| one net, N Dict keys (tied) | N units, `deepcopy` each — independent weights |
+| `model.forecast.networks` | `model.forecast.units[i].architecture` |
+| `Flux.state(model.forecast.networks)` | `Flux.state(model.forecast)` (old state files do not reload) |
+| `ADL.build(model)` | removed — automatic in `train!` / `compute_cost` |
+| `ADL.has_params` | `ADL._has_params` |
+| `ADL.compute_single_step_cost` | `ADL._compute_single_step_cost` (needs `ADL._build` first) |
+| `ADL.dict_to_var_indexed_matrix` | `ADL._dict_to_var_indexed_matrix` |
+| `POI.ParameterValue()` via `MOI.set` | `JuMP.set_parameter_value` (ParametricOptInterface dropped) |
+| `NelderMeadMode` | still works; `OptimMode` + `algorithm = Optim.NelderMead(...)` preferred |
+| `GradientMPIMode; mpi_finalize = f` | still works; `GradientMode; parallel = MPIBackend(finalize = f)` preferred |
+
+Unchanged: `@variable`/`@variables` with `Policy`/`Forecast`, `Plan`/`Assess`,
+`compute_cost`, `Dict{Forecast,Vector}` for `Y`, `model.forecast(X')`,
+`sol.cost` / `sol.params`.
+
+### Local smoke runs
+
+Short serial configurations for a laptop — these check that the code runs, not
+that results reproduce:
+
+```bash
+julia --project experiments/newsvendor_1/newsvendor_1.jl
+julia --project experiments/newsvendor_2/newsvendor_2.jl
+julia --project experiments/matpower/main_smoke.jl        # config_small.jl, no MPI
+julia --project experiments/hybrid_storage/main_smoke.jl  # config_small.jl, no MPI
+```
+
+`main_smoke.jl` and `config_small.jl` are additions for local checking; the
+original `main.jl` / `config.jl` entry points and their `mpiexec` invocations are
+unchanged.
 
 ## Deploying on AWS from Your Local Machine
 

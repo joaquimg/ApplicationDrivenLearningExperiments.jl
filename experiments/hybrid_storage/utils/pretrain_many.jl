@@ -1,7 +1,9 @@
 # Archetype :many — two shared networks (g_net, pi_net) applied once per project.
 # Builds on :type by shrinking each subnet to consume one project's features at a
-# time; ADL's input_output_map drives the per-project re-application with shared
-# weights. The activations drop the per-position std/μ baked into :type's heads
+# time. NOTE: pretraining still fits ONE shared subnet across all projects, but
+# utils/forecast_units.jl then fans it out into one independent copy per project,
+# because the current ADL API requires each unit to own its architecture. The
+# shared fit is therefore a warm start, not tied weights at training time. The activations drop the per-position std/μ baked into :type's heads
 # because the same activation runs for every project; the network is left to
 # learn the absolute physical scale from its inputs.
 

@@ -1,12 +1,13 @@
 import GLM
 import Flux
 import Random
-import Gurobi
 import BilevelJuMP
 import Distributions
 using Plots
 using JuMP
 using ApplicationDrivenLearning
+
+include(joinpath(@__DIR__, "..", "common", "solver.jl"))
 
 Random.seed!(0)
 
@@ -60,7 +61,7 @@ function build_nesvendor_jump_model(jump_model, x, d)
 end
 build_nesvendor_jump_model(ApplicationDrivenLearning.Plan(model), [i.plan for i in x], [i.plan for i in d])
 build_nesvendor_jump_model(ApplicationDrivenLearning.Assess(model), [i.assess for i in x], [i.assess for i in d])
-set_optimizer(model, Gurobi.Optimizer)
+set_optimizer(model, adl_optimizer())
 set_silent(model)
 
 # transform Y into dictionary
@@ -72,7 +73,13 @@ nn = Flux.Chain(
 )
 Flux.params(nn)[1][1, :] .= θ[1:end-1]
 Flux.params(nn)[2][1] = θ[end]
-ApplicationDrivenLearning.set_forecast_model(model, nn)
+ApplicationDrivenLearning.set_forecast_model(
+    model,
+    ApplicationDrivenLearning.ForecastModel(
+        architecture = nn,
+        outputs = [d[i] for i = 1:I],
+    ),
+)
 
 # least-squares model prediction and cost
 yhat_ls = model.forecast(X')'
@@ -83,7 +90,7 @@ bl_sol = ApplicationDrivenLearning.train!(
     model, X, Y,
     ApplicationDrivenLearning.Options(
         ApplicationDrivenLearning.BilevelMode,
-        optimizer=Gurobi.Optimizer,
+        optimizer=adl_optimizer(),
         mode=BilevelJuMP.FortunyAmatMcCarlMode(primal_big_M=5000, dual_big_M=5000)
     )
 )

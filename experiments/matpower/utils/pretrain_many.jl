@@ -5,7 +5,7 @@ if N_HIDDEN_LAYERS == 0
     for i=1:pd.n_demand
         reg = Flux.Chain(Flux.Dense(lags => 1))
         if pretrain
-            m = JuMP.Model(Gurobi.Optimizer)
+            m = JuMP.Model(adl_optimizer())
             a = @variable(m, [i=1:lags])
             b = @variable(m)
             err = X_train[:, lags*(i-1)+1:lags*i]*a .+b - Y_train[:, i]

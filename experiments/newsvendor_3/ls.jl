@@ -6,7 +6,7 @@ function get_ls_solution(X, Y)
     p = Int(f / I)
     sol = zeros(Float32, I, p+1)
     costs = zeros(I)
-    ls_opt_model = JuMP.Model(Gurobi.Optimizer)
+    ls_opt_model = JuMP.Model(adl_optimizer())
     @variable(ls_opt_model, θ[1:p+1])
     set_silent(ls_opt_model)
     for i=1:I
